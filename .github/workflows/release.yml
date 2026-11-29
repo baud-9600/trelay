@@ -1,0 +1,113 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-14
+            target: aarch64-apple-darwin
+            name: macos-arm64
+            archive: tar.gz
+          - os: macos-14
+            target: x86_64-apple-darwin
+            name: macos-x86_64
+            archive: tar.gz
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            name: windows-x86_64
+            archive: zip
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            name: linux-x86_64
+            archive: tar.gz
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: git clone --depth 1 --branch 202611291 https://github.com/typerelay/typerelay.git upstream
+      - run: rustup target add ${{ matrix.target }}
+      - name: Build
+        run: cargo build --release --locked --target ${{ matrix.target }} --bin trelay
+        env:
+          RUSTFLAGS: ${{ matrix.os == 'windows-latest' && '-C target-feature=+crt-static' || '' }}
+      - name: Sign
+        if: runner.os == 'macOS'
+        run: |
+          codesign --force --sign - --timestamp=none --identifier de.asdfghasdfgh.trelay \
+            target/${{ matrix.target }}/release/trelay
+          codesign --verify --strict --verbose=2 target/${{ matrix.target }}/release/trelay
+      - name: Package (Unix)
+        if: runner.os != 'Windows'
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          mkdir -p dist
+          cp "target/${{ matrix.target }}/release/trelay" dist/
+          cp README.md LICENSE dist/
+          tar -C dist -czf "trelay-${version}-${{ matrix.name }}.tar.gz" .
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $version = $env:GITHUB_REF_NAME -replace '^v', ''
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/trelay.exe" dist/
+          Copy-Item README.md, LICENSE dist/
+          Compress-Archive -Path dist/* -DestinationPath "trelay-$version-${{ matrix.name }}.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: |
+            trelay-*.tar.gz
+            trelay-*.zip
+          if-no-files-found: error
+
+  freebsd:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: vmactions/freebsd-vm@v1
+        with:
+          prepare: pkg install -y rust git
+          run: |
+            git clone --depth 1 --branch 202611291 https://github.com/typerelay/typerelay.git upstream
+            cargo build --release --locked --bin trelay
+            version="${GITHUB_REF_NAME#v}"
+            mkdir -p dist
+            cp target/release/trelay dist/
+            cp README.md LICENSE dist/
+            tar -C dist -czf "trelay-${version}-freebsd-x86_64.tar.gz" .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: freebsd-x86_64
+          path: trelay-*.tar.gz
+          if-no-files-found: error
+
+  release:
+    needs: [build, freebsd]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - run: |
+          cd artifacts
+          sha256sum * > SHA256SUMS
+          cat SHA256SUMS
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || \
+            gh release create "$GITHUB_REF_NAME" --title "trelay $GITHUB_REF_NAME" --generate-notes
+          gh release upload "$GITHUB_REF_NAME" artifacts/* --clobber
