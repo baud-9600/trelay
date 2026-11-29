@@ -1,0 +1,136 @@
+# trelay
+
+An unofficial, portable command-line client for [TypeRelay](https://typerelay.com/)
+snippet libraries. It reads the same local SQLite libraries as the TypeRelay
+desktop app and TUI, expands snippets, and synchronizes through the TypeRelay
+protocol 6 API, including self-hosted or third-party servers that implement it.
+
+`trelay` is not affiliated with TypeRelay. The storage and sync code is reused
+from the upstream AGPL-3.0 `typerelay-client` crate.
+
+## Platform support
+
+| Feature | macOS | Windows | FreeBSD / OpenBSD / NetBSD | Linux |
+| --- | --- | --- | --- | --- |
+| `list`, `search`, `show`, `expand`, `filter` | yes | yes | yes | yes |
+| `copy`, `paste` (system clipboard) | `pbcopy` | native | `wl-clipboard`/`xclip`/`xsel`/`pbcopy` | `wl-clipboard`/`xclip`/`xsel` |
+| `connect`, `enroll`, `sync`, `disconnect` | yes | yes | yes | yes |
+| `import`, `export`, `validate` | yes | yes | yes | yes |
+| `run` (global keyboard expansion) | yes | yes | no — use `filter` | no — use `filter` |
+
+The binary is plain Rust and does not depend on the TypeRelay desktop app. On
+BSD there is no portable system-wide keyboard hook; `trelay filter` expands
+abbreviations in a stream, and `trelay expand`/`copy` work in shell aliases.
+
+## Build
+
+Rust 1.90 or newer is required. The upstream client is pinned to tag
+`202611291` and is not vendored:
+
+```sh
+git clone https://github.com/baud-9600/trelay.git
+cd trelay
+make upstream
+cargo test --bin trelay
+cargo build --release
+```
+
+`make upstream` clones the pinned TypeRelay source into `upstream/`. The release
+binary is `target/release/trelay`.
+
+## Local libraries
+
+`trelay` uses the normal TypeRelay configuration directory:
+
+| Platform | Root |
+| --- | --- |
+| macOS | `~/Library/Application Support/TypeRelay` |
+| Windows | `%LOCALAPPDATA%\TypeRelay` |
+| Linux / BSD | `$XDG_CONFIG_HOME/typerelay` or `~/.config/typerelay` |
+
+Override it with `--root DIR` or `TRELAY_CONFIG_DIR`. The SQLite database is
+`<root>/snippets/typerelay.sqlite`; the trigger prefix comes from
+`<root>/settings.yml`.
+
+```sh
+trelay list
+trelay search invoice
+trelay show email
+trelay expand email | pbcopy        # print raw text
+trelay copy email                   # copy to the system clipboard
+trelay paste                        # print the system clipboard
+printf 'Hi ;email\n' | trelay filter
+```
+
+`filter` replaces `prefix + abbreviation` followed by a space, tab or newline,
+and consumes that delimiter, matching the keyboard engine. Duplicate
+abbreviations are never expanded.
+
+## Global expansion
+
+```sh
+trelay run
+```
+
+`run` watches the keyboard and expands `;abbreviation` followed by Space or
+Enter in the frontmost application.
+
+- **macOS:** grant the terminal running `trelay` both **Accessibility** and
+  **Input Monitoring** in System Settings → Privacy & Security. Use
+  `trelay doctor --open` to open both panes.
+- **Windows:** no permission prompt is needed. A normally running `trelay`
+  cannot inject into elevated applications.
+- The prefix and snippets reload while `run` is active.
+- Snippets with prompted template fields are inserted as their raw template
+  text; `trelay` has no field dialog.
+- The inserted text goes through the clipboard, which is restored afterwards
+  when it was text and unchanged.
+
+## Sync
+
+`trelay` speaks the TypeRelay protocol 6 sync API:
+
+```sh
+trelay connect --server https://app.typerelay.com
+trelay connect --server https://typerelay.example.com --no-browser
+trelay enroll "Personal"
+trelay sync
+trelay disconnect
+```
+
+`--no-browser` prints the OAuth URL instead of opening a browser; use it on BSD
+and on servers without a desktop session. The server must support protocol 6.
+Hosted US and EU servers are available with `--region us` and `--region eu`.
+
+Imports and exports use the same formats as TypeRelay:
+
+```sh
+trelay import yaml snippets.yml --name "Imported"
+trelay import bundle library.typerelay.zip --name "Imported"
+trelay export "Imported" exported.yml
+trelay export "Imported" exported.typerelay.zip
+```
+
+## Doctor
+
+```sh
+trelay doctor
+trelay doctor --open   # macOS permission panes
+```
+
+It reports the root, database counts, trigger collisions, sync credentials,
+clipboard backend and expansion permissions.
+
+## Limitations
+
+- Sync compatibility is limited to protocol 6; older servers are rejected by
+  the upstream client.
+- Global expansion is implemented for macOS and Windows only. BSD and Linux
+  use `filter`, `expand` and `copy`.
+- Prompted templates and rich-text actions are not rendered interactively.
+- The keyboard engines target the characters produced by the active keyboard
+  layout; abbreviations are matched case-insensitively for ASCII letters.
+
+## License
+
+AGPL-3.0-only. The upstream TypeRelay client and core are also AGPL-3.0.

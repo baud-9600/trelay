@@ -1,0 +1,7 @@
+matches:
+  - trigger: "email"
+    replace: "hello@example.com"
+  - trigger: "sig"
+    replace: "Regards,\nAlice"
+  - trigger: "multi"
+    replace: "line one\nline two"

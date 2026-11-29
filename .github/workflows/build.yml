@@ -1,0 +1,35 @@
+name: build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: git clone --depth 1 --branch 202611291 https://github.com/typerelay/typerelay.git upstream
+      - run: cargo test --bin trelay
+      - run: cargo build --release --bin trelay
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: git clone --depth 1 --branch 202611291 https://github.com/typerelay/typerelay.git upstream
+      - run: cargo test --bin trelay
+      - run: cargo build --release --bin trelay
+
+  freebsd:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: vmactions/freebsd-vm@v1
+        with:
+          prepare: pkg install -y rust git
+          run: |
+            git clone --depth 1 --branch 202611291 https://github.com/typerelay/typerelay.git upstream
+            cargo test --bin trelay
+            cargo build --release --bin trelay

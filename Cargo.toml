@@ -1,0 +1,43 @@
+[package]
+name = "trelay"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+license = "AGPL-3.0-only"
+description = "Portable TypeRelay CLI: local libraries, expansion and sync"
+publish = false
+
+[[bin]]
+name = "trelay"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+serde_json = "1"
+typerelay-client = { path = "upstream/crates/client", default-features = false }
+typerelay-core = { path = "upstream/crates/core" }
+
+[target.'cfg(windows)'.dependencies]
+clipboard-win = { version = "5", features = ["std"] }
+windows = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.10"
+core-graphics = { version = "0.25", features = ["elcapitan"] }
+foreign-types = "0.5"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", features = ["NSWorkspace", "NSRunningApplication", "NSPasteboard"] }
+objc2-foundation = { version = "0.3", features = ["NSString", "NSArray"] }
+
+[profile.release]
+lto = "thin"
+strip = "debuginfo"
+
+[dev-dependencies]
+tempfile = "3"
