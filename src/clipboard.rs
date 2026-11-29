@@ -1,8 +1,14 @@
-use anyhow::{Context, Result, bail};
+use anyhow::Result;
+#[cfg(not(windows))]
+use anyhow::{bail, Context};
+#[cfg(not(windows))]
 use std::io::Write;
+#[cfg(not(windows))]
 use std::path::PathBuf;
+#[cfg(not(windows))]
 use std::process::{Command, Stdio};
 
+#[cfg(not(windows))]
 fn find(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     for dir in std::env::split_paths(&path) {
@@ -10,17 +16,11 @@ fn find(name: &str) -> Option<PathBuf> {
         if candidate.is_file() {
             return Some(candidate);
         }
-        #[cfg(windows)]
-        {
-            let candidate = dir.join(format!("{name}.exe"));
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
     }
     None
 }
 
+#[cfg(not(windows))]
 fn write_stdin(mut command: Command, text: &str) -> Result<()> {
     let mut child = command
         .stdin(Stdio::piped())
@@ -43,6 +43,7 @@ fn write_stdin(mut command: Command, text: &str) -> Result<()> {
     Ok(())
 }
 
+#[cfg(not(windows))]
 fn read_stdout(mut command: Command) -> Result<String> {
     let output = command.output().context("Cannot start clipboard command")?;
     if !output.status.success() {
@@ -55,17 +56,11 @@ fn read_stdout(mut command: Command) -> Result<String> {
 }
 
 /// Copy text to the system clipboard using the platform tool that is installed.
+#[cfg(not(windows))]
 pub fn copy(text: &str) -> Result<()> {
     #[cfg(target_os = "macos")]
     if let Some(tool) = find("pbcopy") {
         return write_stdin(Command::new(tool), text);
-    }
-
-    #[cfg(windows)]
-    {
-        clipboard_win::set_clipboard(clipboard_win::formats::Unicode, text)
-            .map_err(|error| anyhow::anyhow!("clipboard write failed: {error}"))?;
-        return Ok(());
     }
 
     if let Some(tool) = find("wl-copy") {
@@ -85,22 +80,15 @@ pub fn copy(text: &str) -> Result<()> {
         return write_stdin(Command::new(tool), text);
     }
 
-    bail!(
-        "No clipboard tool found; install wl-clipboard, xclip or xsel (macOS and Windows ship pbcopy/clip)"
-    )
+    bail!("No clipboard tool found; install wl-clipboard, xclip or xsel (macOS ships pbcopy)")
 }
 
 /// Read the system clipboard as text.
+#[cfg(not(windows))]
 pub fn paste() -> Result<String> {
     #[cfg(target_os = "macos")]
     if let Some(tool) = find("pbpaste") {
         return read_stdout(Command::new(tool));
-    }
-
-    #[cfg(windows)]
-    {
-        return clipboard_win::get_clipboard(clipboard_win::formats::Unicode)
-            .map_err(|error| anyhow::anyhow!("clipboard read failed: {error}"));
     }
 
     if let Some(tool) = find("wl-paste") {
@@ -122,22 +110,17 @@ pub fn paste() -> Result<String> {
         return read_stdout(Command::new(tool));
     }
 
-    bail!(
-        "No clipboard tool found; install wl-clipboard, xclip or xsel (macOS and Windows ship pbpaste/PowerShell)"
-    )
+    bail!("No clipboard tool found; install wl-clipboard, xclip or xsel (macOS ships pbpaste)")
 }
 
 /// Best-effort description for `trelay doctor`.
+#[cfg(not(windows))]
 pub fn backend() -> String {
     #[cfg(target_os = "macos")]
     {
         if find("pbcopy").is_some() && find("pbpaste").is_some() {
             return "pbcopy/pbpaste".into();
         }
-    }
-    #[cfg(windows)]
-    {
-        return "native (clipboard-win)".into();
     }
     for (name, label) in [
         ("wl-copy", "wl-clipboard"),
@@ -150,4 +133,21 @@ pub fn backend() -> String {
         }
     }
     "none".into()
+}
+
+#[cfg(windows)]
+pub fn copy(text: &str) -> Result<()> {
+    clipboard_win::set_clipboard_string(text)
+        .map_err(|error| anyhow::anyhow!("clipboard write failed: {error}"))
+}
+
+#[cfg(windows)]
+pub fn paste() -> Result<String> {
+    clipboard_win::get_clipboard_string()
+        .map_err(|error| anyhow::anyhow!("clipboard read failed: {error}"))
+}
+
+#[cfg(windows)]
+pub fn backend() -> String {
+    "native (clipboard-win)".into()
 }

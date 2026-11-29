@@ -211,8 +211,8 @@ fn insert(target: isize, expansion: &Expansion) -> Result<()> {
         bail!("the target window changed during expansion");
     }
 
-    let previous = clipboard_win::get_clipboard(clipboard_win::formats::Unicode).ok();
-    clipboard_win::set_clipboard(clipboard_win::formats::Unicode, &expansion.text)
+    let previous: Option<String> = clipboard_win::get_clipboard_string().ok();
+    clipboard_win::set_clipboard_string(&expansion.text)
         .map_err(|error| anyhow::anyhow!("cannot write the clipboard: {error}"))?;
     send(&[
         key(VK_CONTROL, false),
@@ -222,7 +222,7 @@ fn insert(target: isize, expansion: &Expansion) -> Result<()> {
     ])?;
     std::thread::sleep(Duration::from_millis(350));
     if let Some(previous) = previous {
-        let _ = clipboard_win::set_clipboard(clipboard_win::formats::Unicode, &previous);
+        let _ = clipboard_win::set_clipboard_string(&previous);
     }
     Ok(())
 }
