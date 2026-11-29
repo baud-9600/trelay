@@ -2892,7 +2892,7 @@ dependencies = [
 
 [[package]]
 name = "trelay"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2900,6 +2900,7 @@ dependencies = [
  "core-foundation",
  "core-graphics",
  "foreign-types",
+ "libc",
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",

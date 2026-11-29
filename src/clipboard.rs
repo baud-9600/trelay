@@ -1,6 +1,6 @@
 use anyhow::Result;
 #[cfg(not(windows))]
-use anyhow::{bail, Context};
+use anyhow::{Context, bail};
 #[cfg(not(windows))]
 use std::io::Write;
 #[cfg(not(windows))]

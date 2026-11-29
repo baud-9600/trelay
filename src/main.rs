@@ -1,5 +1,6 @@
 mod clipboard;
 mod daemon;
+mod service;
 mod store;
 
 use anyhow::{Context, Result};
@@ -89,6 +90,11 @@ enum Command {
     },
     /// Watch the keyboard and expand snippets in other applications.
     Run,
+    /// Run expansion and periodic sync in the background.
+    Daemon {
+        #[command(subcommand)]
+        action: DaemonAction,
+    },
     /// Show configuration, database, clipboard and permission state.
     Doctor {
         /// Open the platform permission settings.
@@ -145,6 +151,31 @@ enum ImportFormat {
         source: PathBuf,
         #[arg(long)]
         name: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum DaemonAction {
+    /// Start the background daemon.
+    Start {
+        /// Seconds between sync attempts; 0 disables periodic sync.
+        #[arg(long, default_value_t = 900)]
+        sync_interval: u64,
+    },
+    /// Stop the background daemon.
+    Stop,
+    /// Report whether the daemon is running.
+    Status,
+    /// Print the daemon log path and its last lines.
+    Logs {
+        #[arg(long, default_value_t = 50)]
+        lines: usize,
+    },
+    /// Internal foreground process started by `daemon start`.
+    #[command(hide = true)]
+    Child {
+        #[arg(long, default_value_t = 900)]
+        sync_interval: u64,
     },
 }
 
@@ -219,7 +250,18 @@ fn run() -> Result<()> {
             io::stdin().read_to_string(&mut input)?;
             write_text(&filter_text(&input, &prefix, &entries), false)
         }
-        Command::Run => daemon::run(root, cli.verbose),
+        Command::Run => daemon::run(root, cli.verbose, false),
+        Command::Daemon { action } => match action {
+            DaemonAction::Start { sync_interval } => {
+                service::start(&root, sync_interval, cli.verbose)
+            }
+            DaemonAction::Stop => service::stop(&root),
+            DaemonAction::Status => service::status(&root),
+            DaemonAction::Logs { lines } => service::logs(&root, lines),
+            DaemonAction::Child { sync_interval } => {
+                service::child(&root, sync_interval, cli.verbose)
+            }
+        },
         Command::Doctor { open } => doctor(&root, open),
         Command::Connect {
             server,

@@ -5,7 +5,8 @@ use std::time::Duration;
 use typerelay_client::database::{DatabaseSnapshot, Watcher};
 use typerelay_client::settings::SettingsStore;
 use typerelay_core::{Engine, Expansion, FeedResult, Input};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HICON, HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyboardLayout, GetKeyboardState, INPUT, INPUT_0, INPUT_KEYBOARD,
     KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, ToUnicodeEx, VIRTUAL_KEY, VK_BACK, VK_CONTROL, VK_LWIN,
@@ -22,6 +23,168 @@ const MARKER: usize = 0x5452_4c59;
 
 thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
+    static TRAY_LOG: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+}
+
+const WM_TRAY: u32 = WM_APP + 1;
+
+struct Tray {
+    hwnd: HWND,
+    icon: HICON,
+    data: NOTIFYICONDATAW,
+}
+
+impl Drop for Tray {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = Shell_NotifyIconW(NIM_DELETE, &self.data);
+            let _ = DestroyWindow(self.hwnd);
+            let _ = DestroyIcon(self.icon);
+        }
+    }
+}
+
+fn load_icon() -> Result<HICON> {
+    let bytes = include_bytes!("../../assets/trelay.ico");
+    if bytes.len() < 6 || bytes[2..4] != [1, 0] {
+        bail!("the embedded icon is not an ICO file");
+    }
+    let count = u16::from_le_bytes([bytes[4], bytes[5]]) as usize;
+    let mut best: Option<(u8, usize, usize)> = None;
+    for index in 0..count {
+        let entry = &bytes[6 + index * 16..6 + (index + 1) * 16];
+        let width = entry[0];
+        let size = u32::from_le_bytes(entry[8..12].try_into().unwrap()) as usize;
+        let offset = u32::from_le_bytes(entry[12..16].try_into().unwrap()) as usize;
+        if best.is_none_or(|(current, _, _)| width > current) {
+            best = Some((width, offset, size));
+        }
+    }
+    let (_, offset, size) = best.context("the embedded icon has no image")?;
+    unsafe {
+        CreateIconFromResourceEx(
+            &bytes[offset..offset + size],
+            true,
+            0x0003_0000,
+            0,
+            0,
+            IMAGE_FLAGS(0),
+        )
+        .context("cannot create the tray icon")
+    }
+}
+
+fn create_tray(root: &std::path::Path) -> Result<Tray> {
+    let icon = load_icon()?;
+    let module = unsafe { GetModuleHandleW(None) }.context("cannot get the module handle")?;
+    let instance = HINSTANCE(module.0);
+    let class = WNDCLASSW {
+        lpfnWndProc: Some(tray_proc),
+        hInstance: instance,
+        lpszClassName: windows::core::w!("trelay-tray"),
+        ..Default::default()
+    };
+    let atom = unsafe { RegisterClassW(&class) };
+    if atom == 0 {
+        unsafe {
+            let _ = DestroyIcon(icon);
+        }
+        bail!("cannot register the tray window class");
+    }
+    let hwnd = unsafe {
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            windows::core::w!("trelay-tray"),
+            windows::core::w!("trelay"),
+            WINDOW_STYLE(WS_OVERLAPPED.0),
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            Some(instance),
+            None,
+        )
+    }
+    .context("cannot create the tray window")?;
+
+    let mut data = NOTIFYICONDATAW::default();
+    data.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+    data.hWnd = hwnd;
+    data.uID = 1;
+    data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+    data.uCallbackMessage = WM_TRAY;
+    data.hIcon = icon;
+    let tip: Vec<u16> = "trelay snippet expander"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    data.szTip[..tip.len()].copy_from_slice(&tip);
+
+    if !unsafe { Shell_NotifyIconW(NIM_ADD, &data) }.as_bool() {
+        unsafe {
+            let _ = DestroyWindow(hwnd);
+            let _ = DestroyIcon(icon);
+        }
+        bail!("cannot add the notification-area icon");
+    }
+    TRAY_LOG.with(|slot| *slot.borrow_mut() = Some(root.join("run/trelay.log")));
+    Ok(Tray { hwnd, icon, data })
+}
+
+fn open_log() {
+    let path = TRAY_LOG.with(|slot| slot.borrow().clone());
+    if let Some(path) = path {
+        let _ = std::process::Command::new("notepad.exe").arg(path).spawn();
+    }
+}
+
+unsafe fn show_menu(hwnd: HWND) {
+    let Ok(menu) = CreatePopupMenu() else {
+        return;
+    };
+    let _ = AppendMenuW(menu, MF_STRING, 1, windows::core::w!("Open log"));
+    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, windows::core::PCWSTR::null());
+    let _ = AppendMenuW(menu, MF_STRING, 2, windows::core::w!("Exit"));
+    let mut point = POINT::default();
+    let _ = GetCursorPos(&mut point);
+    let _ = SetForegroundWindow(hwnd);
+    let _ = TrackPopupMenu(
+        menu,
+        TPM_RIGHTBUTTON | TPM_BOTTOMALIGN,
+        point.x,
+        point.y,
+        Some(0),
+        hwnd,
+        None,
+    );
+    let _ = DestroyMenu(menu);
+}
+
+unsafe extern "system" fn tray_proc(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if message == WM_TRAY {
+        match (lparam.0 as u32) & 0xffff {
+            WM_RBUTTONUP | WM_CONTEXTMENU => unsafe { show_menu(hwnd) },
+            WM_LBUTTONDBLCLK => open_log(),
+            _ => {}
+        }
+        return LRESULT(0);
+    }
+    if message == WM_COMMAND {
+        match wparam.0 & 0xffff {
+            1 => open_log(),
+            2 => unsafe { PostQuitMessage(0) },
+            _ => {}
+        }
+        return LRESULT(0);
+    }
+    unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
 }
 
 struct State {
@@ -280,7 +443,7 @@ impl Drop for Hooks {
     }
 }
 
-pub fn run(root: PathBuf, verbose: bool) -> Result<()> {
+pub fn run(root: PathBuf, verbose: bool, tray: bool) -> Result<()> {
     let mut state = State::new(&root)?;
     state.verbose = verbose;
     let prefix = state.engine.prefix();
@@ -295,6 +458,17 @@ pub fn run(root: PathBuf, verbose: bool) -> Result<()> {
     if timer == 0 {
         bail!("cannot start the settings reload timer");
     }
+    let _tray = if tray {
+        match create_tray(&root) {
+            Ok(tray) => Some(tray),
+            Err(error) => {
+                eprintln!("trelay: tray icon unavailable: {error:#}");
+                None
+            }
+        }
+    } else {
+        None
+    };
 
     eprintln!(
         "trelay: watching for {:?} + abbreviation + Space/Enter; press Ctrl+C to stop",

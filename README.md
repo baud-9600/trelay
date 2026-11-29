@@ -17,6 +17,7 @@ from the upstream AGPL-3.0 `typerelay-client` crate.
 | `connect`, `enroll`, `sync`, `disconnect` | yes | yes | yes | yes |
 | `import`, `export`, `validate` | yes | yes | yes | yes |
 | `run` (global keyboard expansion) | yes | yes | no — use `filter` | no — use `filter` |
+| `daemon` (background expansion + sync) | yes | yes | sync only | sync only |
 
 The binary is plain Rust and does not depend on the TypeRelay desktop app. On
 BSD there is no portable system-wide keyboard hook; `trelay filter` expands
@@ -85,6 +86,38 @@ Enter in the frontmost application.
   text; `trelay` has no field dialog.
 - The inserted text goes through the clipboard, which is restored afterwards
   when it was text and unchanged.
+
+## Daemon mode
+
+```sh
+trelay daemon start       # background expansion and sync every 15 minutes
+trelay daemon status
+trelay daemon logs
+trelay daemon stop
+```
+
+`daemon start --sync-interval 300` changes the sync interval in seconds; `0`
+disables periodic sync. The daemon writes `run/trelay.log` and `run/trelay.pid`
+under the configuration root, survives the terminal closing, and reloads
+snippets and the prefix like `trelay run`.
+
+On Windows the daemon adds a notification-area icon: double-click it to open
+the log, right-click for **Open log** and **Exit**.
+
+The ports install the service files:
+
+- **macOS:** `/opt/local/share/trelay/de.asdfghasdfgh.trelay.plist`. Copy it to
+  `~/Library/LaunchAgents/` and bootstrap it to start at login. `trelay daemon
+  start` detects the installed plist and uses `launchctl`.
+- **FreeBSD:** `/usr/local/etc/rc.d/trelay`. Set `trelay_user` and
+  `trelay_root` in `/etc/rc.conf`, then enable and start the service.
+- **OpenBSD:** `packaging/openbsd/rc.d/trelay` in this repository is the
+  template for an OpenBSD port; set `trelay_user` via `rcctl`.
+
+On macOS the detached daemon inherits the TCC permissions of the terminal that
+started it. The LaunchAgent runs `trelay` directly, so grant the binary itself
+Accessibility and Input Monitoring. On BSD and Linux the daemon runs in
+sync-only mode.
 
 ## Sync
 

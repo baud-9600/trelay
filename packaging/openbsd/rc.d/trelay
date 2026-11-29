@@ -1,0 +1,22 @@
+#!/bin/ksh
+#
+# OpenBSD rc.d script template for an editors/trelay port.
+# Install as /etc/rc.d/trelay and enable with:
+#   rcctl enable trelay
+#   rcctl set trelay user mk
+#   rcctl start trelay
+
+daemon="/usr/local/bin/trelay"
+
+: ${trelay_user:=""}
+: ${trelay_root:="/home/${trelay_user}/.config/typerelay"}
+: ${trelay_sync_interval:="900"}
+
+daemon_flags="--root ${trelay_root} daemon child --sync-interval ${trelay_sync_interval}"
+daemon_user="${trelay_user}"
+daemon_logger="daemon.info"
+
+. /etc/rc.d/rc.subr
+
+rc_reload=NO
+rc_cmd $1
