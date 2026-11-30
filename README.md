@@ -143,6 +143,7 @@ sync-only mode.
 ```sh
 trelay connect --server https://app.typerelay.com
 trelay connect --server https://typerelay.example.com --no-browser
+trelay connect --proxy http://proxy.example.com:3128
 trelay enroll "Personal"
 trelay sync
 trelay disconnect
@@ -151,6 +152,12 @@ trelay disconnect
 `--no-browser` prints the OAuth URL instead of opening a browser; use it on BSD
 and on servers without a desktop session. The server must support protocol 6.
 Hosted US and EU servers are available with `--region us` and `--region eu`.
+
+On Windows the HTTP client uses Schannel and the configured system proxy, so a
+browser that can reach the server through a corporate proxy should also work
+from `trelay`. If `connect` still fails with a connection reset during the
+token exchange, pass the proxy explicitly with `--proxy` or set `HTTPS_PROXY`.
+`trelay doctor` prints the proxy variables and the resolved server addresses.
 
 Imports and exports use the same formats as TypeRelay:
 

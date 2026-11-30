@@ -112,6 +112,9 @@ enum Command {
         /// Do not open a browser; complete the sign-in from the printed URL.
         #[arg(long)]
         no_browser: bool,
+        /// HTTP(S) proxy URL, for example http://proxy.example.com:3128.
+        #[arg(long, value_name = "URL")]
+        proxy: Option<String>,
     },
     /// Queue a local library for synchronization.
     Enroll { name: String },
@@ -267,7 +270,16 @@ fn run() -> Result<()> {
             server,
             region,
             no_browser,
+            proxy,
         } => {
+            if let Some(proxy) = proxy {
+                // SAFETY: set before the sync client builds its HTTP client.
+                unsafe {
+                    std::env::set_var("HTTPS_PROXY", &proxy);
+                    std::env::set_var("HTTP_PROXY", &proxy);
+                    std::env::set_var("ALL_PROXY", &proxy);
+                }
+            }
             let server = match (server, region) {
                 (Some(server), _) => server,
                 (_, Some(Region::Us)) => US_SERVER.into(),
@@ -493,6 +505,38 @@ fn write_text(text: &str, newline: bool) -> Result<()> {
     Ok(())
 }
 
+fn proxy_label(variable: &str) -> Option<String> {
+    let value = std::env::var(variable).ok()?;
+    let redacted = reqwest::Url::parse(&value)
+        .map(|url| {
+            let host = url.host_str().unwrap_or("?");
+            if url.username().is_empty() {
+                format!("{}://{host}", url.scheme())
+            } else {
+                format!("{}://***@{host}", url.scheme())
+            }
+        })
+        .unwrap_or_else(|_| value);
+    Some(format!("{variable}: {redacted}"))
+}
+
+fn print_dns(server: &str) {
+    use std::net::ToSocketAddrs;
+    let Ok(url) = reqwest::Url::parse(server) else {
+        return;
+    };
+    let Some(host) = url.host_str() else { return };
+    let port = url.port_or_known_default().unwrap_or(443);
+    match (host, port).to_socket_addrs() {
+        Ok(addresses) => {
+            for address in addresses {
+                println!("dns: {host} -> {address}");
+            }
+        }
+        Err(error) => println!("dns: {host}: {error}"),
+    }
+}
+
 fn doctor(root: &Path, open: bool) -> Result<()> {
     println!("trelay {}", env!("CARGO_PKG_VERSION"));
     println!(
@@ -513,6 +557,14 @@ fn doctor(root: &Path, open: bool) -> Result<()> {
                     &settings.settings.sync_url
                 }
             );
+            for variable in ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY"] {
+                if let Some(label) = proxy_label(variable) {
+                    println!("{label}");
+                }
+            }
+            if !settings.settings.sync_url.is_empty() {
+                print_dns(&settings.settings.sync_url);
+            }
         }
         Err(error) => println!("settings: {error:#}"),
     }
