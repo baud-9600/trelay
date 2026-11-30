@@ -1,5 +1,6 @@
 mod clipboard;
 mod daemon;
+mod route;
 mod service;
 mod store;
 
@@ -95,6 +96,17 @@ enum Command {
         #[command(subcommand)]
         action: DaemonAction,
     },
+    /// Start a temporary fixed-IP route proxy for diagnostics.
+    #[command(hide = true)]
+    Route {
+        host: String,
+        #[arg(long, default_value_t = 443)]
+        port: u16,
+        #[arg(long)]
+        ip: std::net::IpAddr,
+        #[arg(long, default_value_t = 30)]
+        seconds: u64,
+    },
     /// Show configuration, database, clipboard and permission state.
     Doctor {
         /// Open the platform permission settings.
@@ -115,11 +127,18 @@ enum Command {
         /// HTTP(S) proxy URL, for example http://proxy.example.com:3128.
         #[arg(long, value_name = "URL")]
         proxy: Option<String>,
+        /// Connect to this server IP instead of resolving its hostname.
+        #[arg(long, value_name = "IP")]
+        ip: Option<std::net::IpAddr>,
     },
     /// Queue a local library for synchronization.
     Enroll { name: String },
     /// Synchronize now and print the resulting status.
-    Sync,
+    Sync {
+        /// Connect to the server IP instead of resolving its hostname.
+        #[arg(long, value_name = "IP")]
+        ip: Option<std::net::IpAddr>,
+    },
     /// Disconnect this device and keep local libraries.
     Disconnect,
     /// Import a YAML library or a .typerelay.zip bundle.
@@ -253,7 +272,7 @@ fn run() -> Result<()> {
             io::stdin().read_to_string(&mut input)?;
             write_text(&filter_text(&input, &prefix, &entries), false)
         }
-        Command::Run => daemon::run(root, cli.verbose, false),
+        Command::Run => daemon::run(root, cli.verbose, cfg!(windows)),
         Command::Daemon { action } => match action {
             DaemonAction::Start { sync_interval } => {
                 service::start(&root, sync_interval, cli.verbose)
@@ -265,12 +284,26 @@ fn run() -> Result<()> {
                 service::child(&root, sync_interval, cli.verbose)
             }
         },
+        Command::Route {
+            host,
+            port,
+            ip,
+            seconds,
+        } => {
+            let route = route::FixedRoute::start(&host, port, ip)?;
+            println!("{}", route.url());
+            use std::io::Write;
+            std::io::stdout().flush()?;
+            std::thread::sleep(std::time::Duration::from_secs(seconds));
+            Ok(())
+        }
         Command::Doctor { open } => doctor(&root, open),
         Command::Connect {
             server,
             region,
             no_browser,
             proxy,
+            ip,
         } => {
             if let Some(proxy) = proxy {
                 // SAFETY: set before the sync client builds its HTTP client.
@@ -296,21 +329,48 @@ fn run() -> Result<()> {
                 }
             };
             eprintln!("trelay: connecting to {server}");
+            let (host, port) = server_endpoint(&server)?;
+            let ip = ip.or_else(|| load_fixed_ip(&root, &host, port));
+            let route = match ip {
+                Some(ip) => Some(route::FixedRoute::start(&host, port, ip)?),
+                None => None,
+            };
             let open_browser = !no_browser
                 && cfg!(any(
                     target_os = "macos",
                     target_os = "windows",
                     target_os = "linux"
                 ));
-            Sync::new(root.clone(), snippets.clone())?.connect(&server, open_browser, false)
+            let result = Sync::new(root.clone(), snippets.clone())?.connect(&server, open_browser, false);
+            if result.is_ok()
+                && let Some(ip) = ip
+            {
+                save_fixed_ip(&root, &host, port, ip)?;
+            }
+            drop(route);
+            result
         }
         Command::Enroll { name } => {
             Sync::new(root.clone(), snippets.clone())?.enroll(&name)?;
             eprintln!("trelay: library {name:?} enrolled; run `trelay sync`");
             Ok(())
         }
-        Command::Sync => {
-            Sync::new(root.clone(), snippets.clone())?.cycle()?;
+        Command::Sync { ip } => {
+            let server = sync_server(&root)?;
+            let (host, port) = server_endpoint(&server)?;
+            let ip = ip.or_else(|| load_fixed_ip(&root, &host, port));
+            let route = match ip {
+                Some(ip) => Some(route::FixedRoute::start(&host, port, ip)?),
+                None => None,
+            };
+            let result = Sync::new(root.clone(), snippets.clone())?.cycle();
+            if result.is_ok()
+                && let Some(ip) = ip
+            {
+                save_fixed_ip(&root, &host, port, ip)?;
+            }
+            drop(route);
+            result?;
             let status = root.join("sync/status");
             match std::fs::read_to_string(&status) {
                 Ok(text) => write_text(text.trim_end(), true),
@@ -367,6 +427,47 @@ fn run() -> Result<()> {
             Ok(())
         }
     }
+}
+
+fn server_endpoint(server: &str) -> Result<(String, u16)> {
+    let url = reqwest::Url::parse(server).with_context(|| format!("Invalid server URL {server:?}"))?;
+    let host = url.host_str().context("Server URL has no host")?.to_owned();
+    let port = url.port_or_known_default().unwrap_or(443);
+    Ok((host, port))
+}
+
+fn sync_server(root: &Path) -> Result<String> {
+    let saved = SettingsStore::open(root.join("settings.yml"))?.settings.sync_url;
+    if !saved.is_empty() {
+        return Ok(saved);
+    }
+    let credentials = root.join("sync/credentials.json");
+    if credentials.is_file() {
+        let value: serde_json::Value = serde_json::from_slice(&std::fs::read(&credentials)?)?;
+        if let Some(server) = value["server"].as_str() {
+            return Ok(server.to_owned());
+        }
+    }
+    Ok(US_SERVER.to_owned())
+}
+
+fn fixed_ip_path(root: &Path) -> PathBuf {
+    root.join("run/fixed-ip")
+}
+
+fn load_fixed_ip(root: &Path, host: &str, port: u16) -> Option<std::net::IpAddr> {
+    let text = std::fs::read_to_string(fixed_ip_path(root)).ok()?;
+    let mut parts = text.split_whitespace();
+    let stored_host = parts.next()?;
+    let stored_port: u16 = parts.next()?.parse().ok()?;
+    let ip: std::net::IpAddr = parts.next()?.parse().ok()?;
+    (stored_host.eq_ignore_ascii_case(host) && stored_port == port).then_some(ip)
+}
+
+fn save_fixed_ip(root: &Path, host: &str, port: u16, ip: std::net::IpAddr) -> Result<()> {
+    std::fs::create_dir_all(root.join("run"))?;
+    std::fs::write(fixed_ip_path(root), format!("{host} {port} {ip}\n"))?;
+    Ok(())
 }
 
 fn open_db(root: &Path) -> Result<Database> {
@@ -577,6 +678,9 @@ fn doctor(root: &Path, open: bool) -> Result<()> {
         }
     );
     println!("clipboard: {}", clipboard::backend());
+    if let Ok(text) = std::fs::read_to_string(fixed_ip_path(root)) {
+        println!("fixed route: {}", text.trim());
+    }
 
     let directory = root.join("snippets");
     if !directory.join("typerelay.sqlite").is_file() {

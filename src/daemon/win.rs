@@ -16,11 +16,11 @@ use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CallNextHookEx, CreateIconFromResourceEx, CreatePopupMenu, CreateWindowExW,
+    AppendMenuW, CallNextHookEx, CopyIcon, CreateIconFromResourceEx, CreatePopupMenu, CreateWindowExW,
     DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, GetCursorPos,
-    GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, HICON, IMAGE_FLAGS,
+    GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, HICON, IDI_APPLICATION, IMAGE_FLAGS,
     KBDLLHOOKSTRUCT, KillTimer, MENU_ITEM_FLAGS, MF_SEPARATOR, MF_STRING, MSG, PostQuitMessage,
-    RegisterClassW, SetForegroundWindow, SetTimer, SetWindowsHookExW, TPM_BOTTOMALIGN,
+    LoadIconW, RegisterClassW, SetForegroundWindow, SetTimer, SetWindowsHookExW, TPM_BOTTOMALIGN,
     TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL,
     WH_MOUSE_LL, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_COMMAND, WM_CONTEXTMENU, WM_KEYDOWN,
     WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN,
@@ -40,6 +40,7 @@ struct Tray {
     hwnd: HWND,
     icon: HICON,
     data: NOTIFYICONDATAW,
+    owned_icon: bool,
 }
 
 impl Drop for Tray {
@@ -47,12 +48,14 @@ impl Drop for Tray {
         unsafe {
             let _ = Shell_NotifyIconW(NIM_DELETE, &self.data);
             let _ = DestroyWindow(self.hwnd);
-            let _ = DestroyIcon(self.icon);
+            if self.owned_icon {
+                let _ = DestroyIcon(self.icon);
+            }
         }
     }
 }
 
-fn load_icon() -> Result<HICON> {
+fn load_icon() -> Result<(HICON, bool)> {
     let bytes = include_bytes!("../../assets/trelay.ico");
     if bytes.len() < 6 || bytes[2..4] != [1, 0] {
         bail!("the embedded icon is not an ICO file");
@@ -69,7 +72,7 @@ fn load_icon() -> Result<HICON> {
         }
     }
     let (_, offset, size) = best.context("the embedded icon has no image")?;
-    unsafe {
+    match unsafe {
         CreateIconFromResourceEx(
             &bytes[offset..offset + size],
             true,
@@ -78,12 +81,20 @@ fn load_icon() -> Result<HICON> {
             0,
             IMAGE_FLAGS(0),
         )
-        .context("cannot create the tray icon")
+    } {
+        Ok(icon) => Ok((icon, true)),
+        Err(error) => {
+            eprintln!("trelay: embedded tray icon failed ({error}); using the default icon");
+            let shared = unsafe { LoadIconW(None, IDI_APPLICATION) }
+                .context("cannot load the default tray icon")?;
+            let icon = unsafe { CopyIcon(shared) }.context("cannot copy the default tray icon")?;
+            Ok((icon, true))
+        }
     }
 }
 
 fn create_tray(root: &std::path::Path) -> Result<Tray> {
-    let icon = load_icon()?;
+    let (icon, owned_icon) = load_icon()?;
     let module = unsafe { GetModuleHandleW(None) }.context("cannot get the module handle")?;
     let instance = HINSTANCE(module.0);
     let class = WNDCLASSW {
@@ -97,7 +108,10 @@ fn create_tray(root: &std::path::Path) -> Result<Tray> {
         unsafe {
             let _ = DestroyIcon(icon);
         }
-        bail!("cannot register the tray window class");
+        bail!(
+            "cannot register the tray window class (Windows error {:?})",
+            unsafe { windows::Win32::Foundation::GetLastError() }
+        );
     }
     let hwnd = unsafe {
         CreateWindowExW(
@@ -131,14 +145,18 @@ fn create_tray(root: &std::path::Path) -> Result<Tray> {
     data.szTip[..tip.len()].copy_from_slice(&tip);
 
     if !unsafe { Shell_NotifyIconW(NIM_ADD, &data) }.as_bool() {
+        let error = unsafe { windows::Win32::Foundation::GetLastError() };
         unsafe {
             let _ = DestroyWindow(hwnd);
-            let _ = DestroyIcon(icon);
+            if owned_icon {
+                let _ = DestroyIcon(icon);
+            }
         }
-        bail!("cannot add the notification-area icon");
+        bail!("cannot add the notification-area icon (Windows error {error:?})");
     }
     TRAY_LOG.with(|slot| *slot.borrow_mut() = Some(root.join("run/trelay.log")));
-    Ok(Tray { hwnd, icon, data })
+    eprintln!("trelay: tray icon added");
+    Ok(Tray { hwnd, icon, data, owned_icon })
 }
 
 fn open_log() {
