@@ -1,0 +1,47 @@
+name: tag
+
+# A version bump pushed to main creates the matching v* tag and starts the
+# release workflow. A tag pushed with GITHUB_TOKEN does not trigger other
+# workflows, so the release is dispatched explicitly after the tag goes up.
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: tag
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Tag the current version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(awk -F'"' '/^version = / {print $2; exit}' Cargo.toml)
+          if [ -z "$version" ]; then
+            echo "::error::version not found in Cargo.toml"
+            exit 1
+          fi
+          tag="v$version"
+          if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+            echo "$tag already exists; nothing to do"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$tag" -m "trelay $version"
+          git push origin "refs/tags/$tag"
+          gh workflow run release.yml --ref "$tag"

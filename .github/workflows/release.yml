@@ -1,5 +1,9 @@
 name: release
 
+# Pushing a v* tag builds the release archives and attaches them to a GitHub
+# Release. On main, tag.yml creates the tag and dispatches this workflow when
+# Cargo.toml version changes. A manual tag still works, e.g.:
+#   git tag -a v0.2.1 -m "trelay 0.2.1" && git push origin v0.2.1
 on:
   push:
     tags:

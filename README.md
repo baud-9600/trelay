@@ -45,7 +45,8 @@ Tagged releases publish archives for macOS arm64/x86_64, Windows x64, Linux
 x64 and FreeBSD x64 on the
 [releases page](https://github.com/baud-9600/trelay/releases). Each archive
 contains the `trelay` binary plus the README and license, and every release
-has a `SHA256SUMS` file.
+has a `SHA256SUMS` file. A push to `main` that changes `version` in `Cargo.toml`
+creates the matching `v<version>` tag and starts the release workflow.
 
 The macOS binaries are ad-hoc signed, not notarized. If Gatekeeper quarantines
 a downloaded archive:
