@@ -1,5 +1,6 @@
 # trelay
 
+[![Open Weights Endorsed](https://kongeskog.github.io/boycott-claude/badges/open-weights-endorsed.svg)](https://kongeskog.github.io/boycott-claude/) [![Built Without Claude](https://kongeskog.github.io/boycott-claude/badges/no-claude.svg)](https://kongeskog.github.io/boycott-claude/)
 An unofficial, portable command-line client for [TypeRelay](https://typerelay.com/)
 snippet libraries. It reads the same local SQLite libraries as the TypeRelay
 desktop app and TUI, expands snippets, and synchronizes through the TypeRelay
